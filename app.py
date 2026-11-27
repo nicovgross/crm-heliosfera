@@ -10,6 +10,44 @@ from database import (
     update_activity, toggle_activity_status, delete_activity,
     STAGES, CANAIS_CONTATO
 )
+import os
+import base64
+
+LOGO_PATH = os.path.join("assets", "logo_heliosfera.svg")
+
+def render_heliosfera_logo(width: int = 180, centered: bool = False):
+    """Renderiza a logo oficial da Heliosfera ou um emblema vetorial caso o arquivo ainda não exista."""
+    align_style = "justify-content: center;" if centered else "justify-content: flex-start;"
+    
+    if os.path.exists(LOGO_PATH):
+        with open(LOGO_PATH, "rb") as img_file:
+            b64_img = base64.b64encode(img_file.read()).decode("utf-8")
+        ext = LOGO_PATH.split(".")[-1].lower()
+        mime = "image/svg+xml" if ext == "svg" else f"image/{ext}"
+        st.markdown(
+            f"""
+            <div style="display:flex; {align_style} align-items:center;">
+                <img src="data:{mime};base64,{b64_img}" style="max-height:80px; width:{width}px; object-fit:contain;" alt="Heliosfera Energias">
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+    else:
+        # Fallback vetorial limpo até você salvar o arquivo em assets/logo_heliosfera.png
+        st.markdown(
+            f"""
+            <div style="display:flex; {align_style} align-items:center; gap:10px;">
+                <div style="background: linear-gradient(135deg, #F59E0B 0%, #EA580C 100%); width:36px; height:36px; border-radius:8px; display:flex; align-items:center; justify-content:center; color:white; font-weight:900; font-size:18px; box-shadow: 0 2px 6px rgba(234,88,12,0.35);">
+                    ☀
+                </div>
+                <div style="line-height:1.1;">
+                    <div style="font-size:17px; font-weight:900; letter-spacing:0.04em; color:#0F172A;">HELIOSFERA</div>
+                    <div style="font-size:10.5px; font-weight:700; letter-spacing:0.14em; color:#D97706;">ENERGIAS</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
 
 st.set_page_config(
     page_title="heliosfera CRM",
@@ -481,7 +519,13 @@ def modal_import_export(df_atual):
 df_ativos = get_all_deals(include_discarded=False)
 
 # --- BARRA SUPERIOR ---
-top1, top2, top3, top4, top5, top6 = st.columns([1.7, 0.9, 1.9, 1.4, 1.2, 1.2], vertical_alignment="center")
+top_logo, top1, top2, top3, top4, top5, top6, top7 = st.columns(
+    [1.3, 1.5, 0.85, 1.6, 1.2, 1.1, 1.1, 0.9],
+    vertical_alignment="center"
+)
+
+with top_logo:
+    render_heliosfera_logo(width=165, centered=False)
 
 with top1:
     view_mode = st.radio("Modo", ["📊 Funil", "☰ Lista", "🚫 Descartados"], horizontal=True, label_visibility="collapsed")
