@@ -1,0 +1,9 @@
+Lead Recebido
+Cliente contactado -> email ou whatsapp ou landing page
+	|-> prosseguir: manter ou tirar do funil
+Em negociação
+	Reunião marcada
+	Follow up: requerimento do cliente
+	Apresentar proposta
+
+15:07
