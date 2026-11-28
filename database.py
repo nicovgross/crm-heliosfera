@@ -1,8 +1,10 @@
-import sqlite3
-import pandas as pd
+import os
+import hmac
+import hashlib
 from datetime import datetime, date
-
-DB_NAME = "pipedrive_leads.db"
+import pandas as pd
+import psycopg2
+from psycopg2.extras import execute_batch
 
 STAGES = [
     "Lead Recebido",
@@ -19,16 +21,38 @@ CANAIS_CONTATO = [
     "Landing Page"
 ]
 
-def init_db():
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    
-    cursor.execute("""
+DOMINIO_PERMITIDO = "@heliosfera-energias.com"
+
+
+def connect_db(db_params):
+
+    #is_supabase = "supabase.co" in POSTGRES_HOST or "pooler.supabase.com" in POSTGRES_HOST
+    #sslmode = os.getenv("POSTGRES_SSLMODE", "require" if is_supabase else "prefer")
+
+    POSTGRES_DB =  db_params["POSTGRES_DB"]
+    POSTGRES_USER =  db_params["POSTGRES_USER"]
+    POSTGRES_PW =  db_params["POSTGRES_PW"]
+    POSTGRES_HOST =  db_params["POSTGRES_HOST"]
+    POSTGRES_PORT =  db_params["POSTGRES_PORT"]
+
+    return psycopg2.connect(
+        dbname=POSTGRES_DB,
+        user=POSTGRES_USER,
+        password=POSTGRES_PW,
+        host=POSTGRES_HOST,
+        port=POSTGRES_PORT,
+    )
+
+def init_db(db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS deals (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id SERIAL PRIMARY KEY,
             titulo_deal TEXT NOT NULL,
             empresa TEXT NOT NULL,
-            valor REAL DEFAULT 0.0,
+            valor DOUBLE PRECISION DEFAULT 0.0,
             stage TEXT DEFAULT 'Lead Recebido',
             canal_contato TEXT DEFAULT 'Não contactado',
             descartado INTEGER DEFAULT 0,
@@ -46,9 +70,15 @@ def init_db():
             ultima_atualizacao TEXT
         )
     """)
-    
-    # Migração automática: adiciona colunas novas caso o banco já exista
-    colunas_existentes = [row[1] for row in cursor.execute("PRAGMA table_info(deals)").fetchall()]
+
+    # Migração automática: adiciona colunas novas caso a tabela já exista
+    cur.execute("""
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'deals'
+    """)
+    colunas_existentes = {row[0] for row in cur.fetchall()}
+
     novas_colunas = {
         "canal_contato": "TEXT DEFAULT 'Não contactado'",
         "descartado": "INTEGER DEFAULT 0",
@@ -56,7 +86,7 @@ def init_db():
     }
     for col, tipo in novas_colunas.items():
         if col not in colunas_existentes:
-            cursor.execute(f"ALTER TABLE deals ADD COLUMN {col} {tipo}")
+            cur.execute(f"ALTER TABLE deals ADD COLUMN {col} {tipo}")
 
     # Atualiza etapas antigas para o novo funil, caso existam registros antigos
     mapa_etapas = {
@@ -67,32 +97,124 @@ def init_db():
         "Negotiations Started": "Proposta Apresentada"
     }
     for antiga, nova in mapa_etapas.items():
-        cursor.execute("UPDATE deals SET stage = ? WHERE stage = ?", (nova, antiga))
+        cur.execute("UPDATE deals SET stage = %s WHERE stage = %s", (nova, antiga))
 
-    cursor.execute("""
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS activities (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            deal_id INTEGER NOT NULL,
+            id SERIAL PRIMARY KEY,
+            deal_id INTEGER NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
             tipo TEXT NOT NULL,
             assunto TEXT NOT NULL,
             data_vencimento TEXT NOT NULL,
             concluida INTEGER DEFAULT 0,
             observacao TEXT DEFAULT '',
-            data_criacao TEXT,
-            FOREIGN KEY (deal_id) REFERENCES deals (id) ON DELETE CASCADE
+            data_criacao TEXT
+        )
+    """)
+
+    conn.commit()
+    cur.close()
+    conn.close()
+
+
+def _hash_password(password: str, salt: bytes = None) -> str:
+    if salt is None:
+        salt = os.urandom(16)
+    pwd_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+    return f"{salt.hex()}:{pwd_hash.hex()}"
+
+
+def _verify_password(password: str, stored_value: str) -> bool:
+    try:
+        salt_hex, hash_hex = stored_value.split(":")
+        salt = bytes.fromhex(salt_hex)
+        expected_hash = bytes.fromhex(hash_hex)
+        new_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+        return hmac.compare_digest(new_hash, expected_hash)
+    except Exception:
+        return False
+
+
+def init_auth_db(db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id SERIAL PRIMARY KEY,
+            nome TEXT NOT NULL,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            ativo INTEGER DEFAULT 1,
+            data_criacao TEXT
         )
     """)
     conn.commit()
+    cur.close()
     conn.close()
 
-def sync_deal_activity_status(deal_id: int):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    pendentes = cursor.execute(
-        "SELECT data_vencimento FROM activities WHERE deal_id = ? AND concluida = 0",
+def register_team_member(nome: str, email: str, password: str, db_params) -> tuple[bool, str]:
+    email_clean = email.strip().lower()
+    if not email_clean.endswith(DOMINIO_PERMITIDO):
+        return False, f"Acesso restrito a e-mails corporativos ({DOMINIO_PERMITIDO})."
+    if len(password) < 6:
+        return False, "A senha deve ter pelo menos 6 caracteres."
+    if not nome.strip():
+        return False, "Informe seu nome."
+
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        cur.execute(
+            """
+            INSERT INTO users (nome, email, password_hash, ativo, data_criacao)
+            VALUES (%s, %s, %s, 1, %s)
+            """,
+            (nome.strip(), email_clean, _hash_password(password), now)
+        )
+        conn.commit()
+        return True, "Conta criada com sucesso! Faça login para acessar."
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        return False, "Este e-mail já está cadastrado."
+    finally:
+        cur.close()
+        conn.close()
+
+def authenticate_user(db_params, email: str, password: str) -> tuple[bool, dict | str]:
+    email_clean = email.strip().lower()
+    if not email_clean.endswith(DOMINIO_PERMITIDO):
+        return False, f"Apenas e-mails {DOMINIO_PERMITIDO} têm permissão de acesso."
+
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id, nome, email, password_hash, ativo FROM users WHERE email = %s",
+        (email_clean,)
+    )
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+
+    if not row:
+        return False, "E-mail não encontrado. Use a aba 'Primeiro Acesso' para criar sua conta."
+    if row[4] == 0:
+        return False, "Usuário desativado. Contate o administrador."
+    if not _verify_password(password, row[3]):
+        return False, "Senha incorreta."
+
+    return True, {"id": row[0], "nome": row[1], "email": row[2]}
+
+
+def sync_deal_activity_status(deal_id: int, db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT data_vencimento FROM activities WHERE deal_id = %s AND concluida = 0",
         (deal_id,)
-    ).fetchall()
-    
+    )
+    pendentes = cur.fetchall()
+
     if not pendentes:
         novo_status = "sem_atividade"
     else:
@@ -104,60 +226,86 @@ def sync_deal_activity_status(deal_id: int):
             novo_status = "alerta"
         else:
             novo_status = "em_dia"
-            
-    cursor.execute("UPDATE deals SET atividade_status = ? WHERE id = ?", (novo_status, deal_id))
+
+    cur.execute("UPDATE deals SET atividade_status = %s WHERE id = %s", (novo_status, deal_id))
     conn.commit()
+    cur.close()
     conn.close()
 
-def get_activities_for_deal(deal_id: int) -> pd.DataFrame:
-    conn = sqlite3.connect(DB_NAME)
+
+def get_activities_for_deal(deal_id: int, db_params) -> pd.DataFrame:
+    conn = connect_db(db_params)
     df = pd.read_sql_query(
-        "SELECT * FROM activities WHERE deal_id = ? ORDER BY concluida ASC, data_vencimento ASC",
+        "SELECT * FROM activities WHERE deal_id = %s ORDER BY concluida ASC, data_vencimento ASC",
         conn,
         params=(deal_id,)
     )
     conn.close()
     return df
 
-def add_activity(deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = ""):
-    conn = sqlite3.connect(DB_NAME)
+
+def add_activity(db_params, deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = ""):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute("""
+    cur.execute(
+        """
         INSERT INTO activities (deal_id, tipo, assunto, data_vencimento, concluida, observacao, data_criacao)
-        VALUES (?, ?, ?, ?, 0, ?, ?)
-    """, (deal_id, tipo, assunto, data_vencimento, observacao, now))
+        VALUES (%s, %s, %s, %s, 0, %s, %s)
+        """,
+        (deal_id, tipo, assunto, data_vencimento, observacao, now)
+    )
     conn.commit()
+    cur.close()
     conn.close()
-    sync_deal_activity_status(deal_id)
+    sync_deal_activity_status(deal_id, db_params)
 
-def update_activity(activity_id: int, deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = ""):
-    conn = sqlite3.connect(DB_NAME)
-    conn.execute("""
+
+def update_activity(db_params, activity_id: int, deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = ""):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    cur.execute(
+        """
         UPDATE activities
-        SET tipo = ?, assunto = ?, data_vencimento = ?, observacao = ?
-        WHERE id = ?
-    """, (tipo, assunto, data_vencimento, observacao, activity_id))
+        SET tipo = %s, assunto = %s, data_vencimento = %s, observacao = %s
+        WHERE id = %s
+        """,
+        (tipo, assunto, data_vencimento, observacao, activity_id)
+    )
     conn.commit()
+    cur.close()
     conn.close()
-    sync_deal_activity_status(deal_id)
+    sync_deal_activity_status(deal_id, db_params)
 
-def toggle_activity_status(activity_id: int, deal_id: int, concluida: bool):
-    conn = sqlite3.connect(DB_NAME)
-    conn.execute("UPDATE activities SET concluida = ? WHERE id = ?", (1 if concluida else 0, activity_id))
+
+def toggle_activity_status(activity_id: int, deal_id: int, concluida: bool, db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    cur.execute(
+        "UPDATE activities SET concluida = %s WHERE id = %s",
+        (1 if concluida else 0, activity_id)
+    )
     conn.commit()
+    cur.close()
     conn.close()
-    sync_deal_activity_status(deal_id)
+    sync_deal_activity_status(deal_id, db_params)
 
-def delete_activity(activity_id: int, deal_id: int):
-    conn = sqlite3.connect(DB_NAME)
-    conn.execute("DELETE FROM activities WHERE id = ?", (activity_id,))
+
+def delete_activity(activity_id: int, deal_id: int, db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    cur.execute("DELETE FROM activities WHERE id = %s", (activity_id,))
     conn.commit()
+    cur.close()
     conn.close()
-    sync_deal_activity_status(deal_id)
+    sync_deal_activity_status(deal_id, db_params)
 
-def seed_sample_data():
-    conn = sqlite3.connect(DB_NAME)
-    count = conn.execute("SELECT COUNT(*) FROM deals").fetchone()[0]
+
+def seed_sample_data(db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) FROM deals")
+    count = cur.fetchone()[0]
     if count == 0:
         samples = [
             ("Projeto Solar CD", "TransLogística RJ", 45000, "Lead Recebido", "Não contactado", "em_dia", "Nicholas", "Logística"),
@@ -168,15 +316,22 @@ def seed_sample_data():
             ("Proposta Turnkey 300kWp", "AgroVale Alimentos", 210000, "Proposta Apresentada", "E-mail", "em_dia", "Nicholas", "Agronegócio"),
         ]
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        conn.executemany("""
+        rows = [(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], now) for s in samples]
+        execute_batch(
+            cur,
+            """
             INSERT INTO deals (titulo_deal, empresa, valor, stage, canal_contato, atividade_status, responsavel, setor, ultima_atualizacao)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, [(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], now) for s in samples])
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            rows
+        )
         conn.commit()
+    cur.close()
     conn.close()
 
-def get_all_deals(include_discarded=False) -> pd.DataFrame:
-    conn = sqlite3.connect(DB_NAME)
+
+def get_all_deals(db_params, include_discarded=False) -> pd.DataFrame:
+    conn = connect_db(db_params)
     if include_discarded:
         df = pd.read_sql_query("SELECT * FROM deals ORDER BY id DESC", conn)
     else:
@@ -184,93 +339,118 @@ def get_all_deals(include_discarded=False) -> pd.DataFrame:
     conn.close()
     return df
 
-def add_deal(data: dict):
-    conn = sqlite3.connect(DB_NAME)
+
+def add_deal(data: dict, db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute("""
+    cur.execute(
+        """
         INSERT INTO deals (
             titulo_deal, empresa, valor, stage, canal_contato, descartado,
             atividade_status, responsavel, setor, cidade, estado,
             contato_nome, email, telefone, website, notas, ultima_atualizacao
-        ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        data["titulo_deal"], data["empresa"], float(data.get("valor", 0)),
-        data.get("stage", "Lead Recebido"), data.get("canal_contato", "Não contactado"),
-        data.get("atividade_status", "sem_atividade"), data.get("responsavel", "Nicholas"),
-        data.get("setor", "Geral"), data.get("cidade", ""), data.get("estado", ""),
-        data.get("contato_nome", ""), data.get("email", ""), data.get("telefone", ""),
-        data.get("website", ""), data.get("notas", ""), now
-    ))
+        ) VALUES (%s, %s, %s, %s, %s, 0, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            data["titulo_deal"], data["empresa"], float(data.get("valor", 0)),
+            data.get("stage", "Lead Recebido"), data.get("canal_contato", "Não contactado"),
+            data.get("atividade_status", "sem_atividade"), data.get("responsavel", "Nicholas"),
+            data.get("setor", "Geral"), data.get("cidade", ""), data.get("estado", ""),
+            data.get("contato_nome", ""), data.get("email", ""), data.get("telefone", ""),
+            data.get("website", ""), data.get("notas", ""), now
+        )
+    )
     conn.commit()
+    cur.close()
     conn.close()
 
-def update_deal(deal_id: int, data: dict):
-    conn = sqlite3.connect(DB_NAME)
+
+def update_deal(deal_id: int, data: dict, db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute("""
+    cur.execute(
+        """
         UPDATE deals SET
-            titulo_deal = ?, empresa = ?, valor = ?, stage = ?, canal_contato = ?,
-            responsavel = ?, setor = ?,
-            contato_nome = ?, email = ?, telefone = ?, website = ?, notas = ?,
-            ultima_atualizacao = ?
-        WHERE id = ?
-    """, (
-        data["titulo_deal"], data["empresa"], float(data["valor"]), data["stage"],
-        data["canal_contato"], data["responsavel"], data["setor"],
-        data["contato_nome"], data["email"], data["telefone"], data["website"], data["notas"],
-        now, deal_id
-    ))
+            titulo_deal = %s, empresa = %s, valor = %s, stage = %s, canal_contato = %s,
+            responsavel = %s, setor = %s,
+            contato_nome = %s, email = %s, telefone = %s, website = %s, notas = %s,
+            ultima_atualizacao = %s
+        WHERE id = %s
+        """,
+        (
+            data["titulo_deal"], data["empresa"], float(data["valor"]), data["stage"],
+            data["canal_contato"], data["responsavel"], data["setor"],
+            data["contato_nome"], data["email"], data["telefone"], data["website"], data["notas"],
+            now, deal_id
+        )
+    )
     conn.commit()
+    cur.close()
     conn.close()
 
-def move_deal_stage(deal_id: int, new_stage: str, canal_contato: str = None):
-    conn = sqlite3.connect(DB_NAME)
+
+def move_deal_stage(db_params, deal_id: int, new_stage: str, canal_contato: str = None):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if canal_contato:
-        conn.execute(
-            "UPDATE deals SET stage = ?, canal_contato = ?, ultima_atualizacao = ? WHERE id = ?",
+        cur.execute(
+            "UPDATE deals SET stage = %s, canal_contato = %s, ultima_atualizacao = %s WHERE id = %s",
             (new_stage, canal_contato, now, deal_id)
         )
     else:
-        conn.execute(
-            "UPDATE deals SET stage = ?, ultima_atualizacao = ? WHERE id = ?",
+        cur.execute(
+            "UPDATE deals SET stage = %s, ultima_atualizacao = %s WHERE id = %s",
             (new_stage, now, deal_id)
         )
     conn.commit()
+    cur.close()
     conn.close()
 
-def discard_deal(deal_id: int, motivo: str = ""):
-    conn = sqlite3.connect(DB_NAME)
+
+def discard_deal(db_params, deal_id: int, motivo: str = ""):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute(
-        "UPDATE deals SET descartado = 1, motivo_descarte = ?, ultima_atualizacao = ? WHERE id = ?",
+    cur.execute(
+        "UPDATE deals SET descartado = 1, motivo_descarte = %s, ultima_atualizacao = %s WHERE id = %s",
         (motivo, now, deal_id)
     )
     conn.commit()
+    cur.close()
     conn.close()
 
-def restore_deal(deal_id: int):
-    conn = sqlite3.connect(DB_NAME)
+
+def restore_deal(deal_id: int, db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute(
-        "UPDATE deals SET descartado = 0, stage = 'Lead Recebido', ultima_atualizacao = ? WHERE id = ?",
+    cur.execute(
+        "UPDATE deals SET descartado = 0, ultima_atualizacao = %s WHERE id = %s",
         (now, deal_id)
     )
     conn.commit()
+    cur.close()
     conn.close()
 
-def delete_deal(deal_id: int):
-    conn = sqlite3.connect(DB_NAME)
-    conn.execute("DELETE FROM activities WHERE deal_id = ?", (deal_id,))
-    conn.execute("DELETE FROM deals WHERE id = ?", (deal_id,))
+
+def delete_deal(deal_id: int, db_params):
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    cur.execute("DELETE FROM activities WHERE deal_id = %s", (deal_id,))
+    cur.execute("DELETE FROM deals WHERE id = %s", (deal_id,))
     conn.commit()
+    cur.close()
     conn.close()
 
-def import_batch_leads(df: pd.DataFrame) -> int:
-    conn = sqlite3.connect(DB_NAME)
+
+def import_batch_leads(df: pd.DataFrame, db_params) -> int:
+    conn = connect_db(db_params)
     existing = set(pd.read_sql_query("SELECT empresa FROM deals", conn)["empresa"].str.lower().str.strip())
     conn.close()
-    
+
     count = 0
     for _, row in df.iterrows():
         empresa = str(row.get("empresa", row.get("nome", ""))).strip()
@@ -292,7 +472,7 @@ def import_batch_leads(df: pd.DataFrame) -> int:
             "telefone": str(row.get("telefone", "")),
             "website": str(row.get("website", "")),
             "notas": str(row.get("notas", ""))
-        })
+        }, db_params)
         existing.add(empresa.lower())
         count += 1
     return count

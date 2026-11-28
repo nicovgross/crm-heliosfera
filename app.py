@@ -13,6 +13,28 @@ from database import (
 import os
 import base64
 
+def _cfg(key: str, fallback_key: str = "", default: str = "") -> str:
+    val = os.getenv(key) or (os.getenv(fallback_key) if fallback_key else None)
+    if val:
+        return val
+    try:
+        if key in st.secrets:
+            return str(st.secrets[key])
+        if fallback_key and fallback_key in st.secrets:
+            return str(st.secrets[fallback_key])
+    except Exception:
+        pass
+    return default
+
+
+db_params = {
+    "POSTGRES_DB": _cfg("POSTGRES_DB", default="crm_leads"),
+    "POSTGRES_USER": _cfg("POSTGRES_USER", default="postgres"),
+    "POSTGRES_PW": _cfg("POSTGRES_PW", "POSTGRES_PASSWORD", default=""),
+    "POSTGRES_HOST": _cfg("POSTGRES_HOST", default="localhost"),
+    "POSTGRES_PORT": int(_cfg("POSTGRES_PORT", default="5432")),
+}
+
 LOGO_PATH = os.path.join("assets", "logo_heliosfera.svg")
 
 def render_heliosfera_logo(width: int = 180, centered: bool = False):
@@ -56,8 +78,8 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-init_db()
-seed_sample_data()
+init_db(db_params)
+seed_sample_data(db_params)
 
 TIPOS_ATIVIDADE = ["💬 WhatsApp", "📧 E-mail", "📞 Ligação", "🤝 Reunião", "📄 Proposta"]
 
@@ -308,7 +330,7 @@ def modal_novo_deal(default_stage="Lead Recebido"):
                     "stage": stage, "canal_contato": canal, "responsavel": responsavel,
                     "setor": setor, "contato_nome": contato, "telefone": telefone,
                     "email": email, "notas": notas, "atividade_status": "sem_atividade"
-                })
+                }, db_params)
                 st.rerun()
             else:
                 st.error("Preencha o título e a empresa.")
@@ -325,7 +347,7 @@ def modal_descartar_deal(deal_row):
     c1, c2 = st.columns(2)
     if c1.button("Confirmar Saída do Funil", type="primary", use_container_width=True):
         texto_final = f"{motivo} - {obs_motivo}".strip(" -")
-        discard_deal(int(deal_row["id"]), texto_final)
+        discard_deal(db_params, int(deal_row["id"]), texto_final)
         st.rerun()
     if c2.button("Cancelar", use_container_width=True):
         st.rerun()
@@ -351,12 +373,12 @@ def modal_editar_deal(deal_row):
                 
                 if st.form_submit_button("Agendar Atividade", type="primary"):
                     if assunto_ativ.strip():
-                        add_activity(deal_id, tipo_ativ, assunto_ativ.strip(), data_venc.strftime("%Y-%m-%d"), obs_ativ.strip())
+                        add_activity(db_params, deal_id, tipo_ativ, assunto_ativ.strip(), data_venc.strftime("%Y-%m-%d"), obs_ativ.strip())
                         st.rerun()
                     else:
                         st.warning("Informe o assunto da atividade.")
         
-        df_ativ = get_activities_for_deal(deal_id)
+        df_ativ = get_activities_for_deal(deal_id, db_params)
         if df_ativ.empty:
             st.info("Nenhuma atividade agendada para este deal. Clique em **➕ Agendar Nova Atividade** acima.")
         else:
@@ -382,7 +404,7 @@ def modal_editar_deal(deal_row):
                 with c_chk:
                     checked = st.checkbox("Concluir", value=is_done, key=f"chk_ativ_{ativ_id}", label_visibility="collapsed")
                     if checked != is_done:
-                        toggle_activity_status(ativ_id, deal_id, checked)
+                        toggle_activity_status(ativ_id, deal_id, checked, db_params)
                         st.rerun()
                         
                 with c_info:
@@ -410,7 +432,7 @@ def modal_editar_deal(deal_row):
                     if st.button("🗑️", key=f"del_ativ_{ativ_id}", help="Excluir atividade"):
                         if st.session_state.get(edit_state_key) == ativ_id:
                             st.session_state[edit_state_key] = None
-                        delete_activity(ativ_id, deal_id)
+                        delete_activity(ativ_id, deal_id, db_params)
                         st.rerun()
                 
                 # --- FORMULÁRIO INLINE DE EDIÇÃO DA ATIVIDADE SELECIONADA ---
@@ -434,7 +456,7 @@ def modal_editar_deal(deal_row):
                             eb1, eb2 = st.columns([1.5, 1])
                             if eb1.form_submit_button("💾 Salvar Alterações", type="primary", use_container_width=True):
                                 if novo_assunto.strip():
-                                    update_activity(
+                                    update_activity(db_params,
                                         ativ_id, deal_id, novo_tipo,
                                         novo_assunto.strip(), nova_data.strftime("%Y-%m-%d"),
                                         nova_obs.strip()
@@ -481,14 +503,14 @@ def modal_editar_deal(deal_row):
                     "stage": stage, "canal_contato": canal, "responsavel": responsavel,
                     "setor": setor, "contato_nome": contato, "email": email,
                     "telefone": telefone, "website": website, "notas": notas
-                })
+                }, db_params)
                 st.rerun()
             if b2.form_submit_button("🚫 Tirar do Funil", use_container_width=True):
-                discard_deal(deal_id, "Descartado na edição")
+                discard_deal(db_params, deal_id, "Descartado na edição")
                 st.session_state["active_deal_id"] = None
                 st.rerun()
             if b3.form_submit_button("🗑️ Excluir", use_container_width=True):
-                delete_deal(deal_id)
+                delete_deal(deal_id, db_params)
                 st.session_state["active_deal_id"] = None
                 st.rerun()
 
@@ -505,7 +527,7 @@ def modal_import_export(df_atual):
                 df_in = pd.read_excel(up)
             else:
                 df_in = pd.DataFrame(json.load(up))
-            inseridos = import_batch_leads(df_in)
+            inseridos = import_batch_leads(df_in, db_params)
             st.success(f"{inseridos} novos leads adicionados em 'Lead Recebido'!")
             st.rerun()
     with tab2:
@@ -516,7 +538,7 @@ def modal_import_export(df_atual):
         st.download_button("📄 Baixar JSON (.json)", df_atual.to_json(orient="records", indent=2, force_ascii=False), "pipeline_deals.json")
 
 # --- CARREGA DADOS ---
-df_ativos = get_all_deals(include_discarded=False)
+df_ativos = get_all_deals(db_params, include_discarded=False)
 
 # --- BARRA SUPERIOR ---
 top_logo, top1, top2, top3, top4, top5, top6, top7 = st.columns(
@@ -645,7 +667,7 @@ if view_mode == "📊 Funil":
                     b1, b2, b3 = st.columns([1.4, 1.3, 1.1])
                     with b1:
                         if st.button("✅ Prosseguir", key=f"pros_{deal['id']}", use_container_width=True, help="Avançar para Reunião Marcada"):
-                            move_deal_stage(deal["id"], "Reunião Marcada")
+                            move_deal_stage(db_params, deal["id"], "Reunião Marcada")
                             st.rerun()
                     with b2:
                         if st.button("🚫 Tirar", key=f"desc_{deal['id']}", use_container_width=True, help="Remover do funil"):
@@ -659,7 +681,7 @@ if view_mode == "📊 Funil":
                     with b1:
                         if idx > 0:
                             if st.button("◀", key=f"prev_{deal['id']}", help="Voltar etapa"):
-                                move_deal_stage(deal["id"], STAGES[idx - 1])
+                                move_deal_stage(db_params, deal["id"], STAGES[idx - 1])
                                 st.rerun()
                     with b2:
                         if st.button("Abrir", key=f"open_{deal['id']}", use_container_width=True):
@@ -668,7 +690,7 @@ if view_mode == "📊 Funil":
                     with b3:
                         if idx < len(STAGES) - 1:
                             if st.button("▶", key=f"next_{deal['id']}", help="Avançar etapa"):
-                                move_deal_stage(deal["id"], STAGES[idx + 1])
+                                move_deal_stage(db_params, deal["id"], STAGES[idx + 1])
                                 st.rerun()
             
             if st.button("＋ Adicionar", key=f"add_col_{idx}", use_container_width=True):
@@ -696,7 +718,7 @@ elif view_mode == "☰ Lista":
 # ==========================================
 else:
     st.subheader("🚫 Leads Removidos do Funil")
-    df_all = get_all_deals(include_discarded=True)
+    df_all = get_all_deals(db_params, include_discarded=True)
     df_desc = df_all[df_all["descartado"] == 1]
     
     if df_desc.empty:
@@ -708,7 +730,7 @@ else:
             c2.caption(f"Canal: {d['canal_contato']} | Setor: {d['setor']}")
             c3.markdown(f"Motivo: `{d['motivo_descarte']}`")
             if c4.button("♻️ Reativar", key=f"rest_{d['id']}", use_container_width=True):
-                restore_deal(int(d["id"]))
+                restore_deal(int(d["id"]), db_params)
                 st.rerun()
             st.divider()
 
