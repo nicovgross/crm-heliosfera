@@ -23,7 +23,6 @@ CANAIS_CONTATO = [
 
 DOMINIO_PERMITIDO = "@heliosfera-energias.com"
 
-
 def connect_db(db_params):
 
     #is_supabase = "supabase.co" in POSTGRES_HOST or "pooler.supabase.com" in POSTGRES_HOST
@@ -116,13 +115,22 @@ def init_db(db_params):
     cur.close()
     conn.close()
 
+#Retorna resultados da query como dataframe pandas
+def _query_df(query: str, params: tuple, db_params: dict) -> pd.DataFrame:
+    conn = connect_db(db_params)
+    cur = conn.cursor()
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    cols = [desc[0] for desc in cur.description] if cur.description else []
+    cur.close()
+    conn.close()
+    return pd.DataFrame(rows, columns=cols)
 
 def _hash_password(password: str, salt: bytes = None) -> str:
     if salt is None:
         salt = os.urandom(16)
     pwd_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
     return f"{salt.hex()}:{pwd_hash.hex()}"
-
 
 def _verify_password(password: str, stored_value: str) -> bool:
     try:
@@ -133,7 +141,6 @@ def _verify_password(password: str, stored_value: str) -> bool:
         return hmac.compare_digest(new_hash, expected_hash)
     except Exception:
         return False
-
 
 def init_auth_db(db_params):
     conn = connect_db(db_params)
@@ -205,7 +212,6 @@ def authenticate_user(db_params, email: str, password: str) -> tuple[bool, dict 
 
     return True, {"id": row[0], "nome": row[1], "email": row[2]}
 
-
 def sync_deal_activity_status(deal_id: int, db_params):
     conn = connect_db(db_params)
     cur = conn.cursor()
@@ -232,17 +238,10 @@ def sync_deal_activity_status(deal_id: int, db_params):
     cur.close()
     conn.close()
 
-
 def get_activities_for_deal(deal_id: int, db_params) -> pd.DataFrame:
-    conn = connect_db(db_params)
-    df = pd.read_sql_query(
-        "SELECT * FROM activities WHERE deal_id = %s ORDER BY concluida ASC, data_vencimento ASC",
-        conn,
-        params=(deal_id,)
-    )
-    conn.close()
+    query = "SELECT * FROM activities WHERE deal_id = %s ORDER BY concluida ASC, data_vencimento ASC"
+    df = _query_df(query, (deal_id,), db_params)
     return df
-
 
 def add_activity(db_params, deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = ""):
     conn = connect_db(db_params)
@@ -260,7 +259,6 @@ def add_activity(db_params, deal_id: int, tipo: str, assunto: str, data_vencimen
     conn.close()
     sync_deal_activity_status(deal_id, db_params)
 
-
 def update_activity(db_params, activity_id: int, deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = ""):
     conn = connect_db(db_params)
     cur = conn.cursor()
@@ -277,7 +275,6 @@ def update_activity(db_params, activity_id: int, deal_id: int, tipo: str, assunt
     conn.close()
     sync_deal_activity_status(deal_id, db_params)
 
-
 def toggle_activity_status(activity_id: int, deal_id: int, concluida: bool, db_params):
     conn = connect_db(db_params)
     cur = conn.cursor()
@@ -290,7 +287,6 @@ def toggle_activity_status(activity_id: int, deal_id: int, concluida: bool, db_p
     conn.close()
     sync_deal_activity_status(deal_id, db_params)
 
-
 def delete_activity(activity_id: int, deal_id: int, db_params):
     conn = connect_db(db_params)
     cur = conn.cursor()
@@ -299,7 +295,6 @@ def delete_activity(activity_id: int, deal_id: int, db_params):
     cur.close()
     conn.close()
     sync_deal_activity_status(deal_id, db_params)
-
 
 def seed_sample_data(db_params):
     conn = connect_db(db_params)
@@ -329,16 +324,14 @@ def seed_sample_data(db_params):
     cur.close()
     conn.close()
 
-
 def get_all_deals(db_params, include_discarded=False) -> pd.DataFrame:
-    conn = connect_db(db_params)
     if include_discarded:
-        df = pd.read_sql_query("SELECT * FROM deals ORDER BY id DESC", conn)
+        query = "SELECT * FROM deals ORDER BY id DESC"
+        df = _query_df(query, (), db_params)
     else:
-        df = pd.read_sql_query("SELECT * FROM deals WHERE descartado = 0 ORDER BY id DESC", conn)
-    conn.close()
+        query = "SELECT * FROM deals WHERE descartado = 0 ORDER BY id DESC"
+        df = _query_df(query, (), db_params)
     return df
-
 
 def add_deal(data: dict, db_params):
     conn = connect_db(db_params)
@@ -447,9 +440,8 @@ def delete_deal(deal_id: int, db_params):
 
 
 def import_batch_leads(df: pd.DataFrame, db_params) -> int:
-    conn = connect_db(db_params)
-    existing = set(pd.read_sql_query("SELECT empresa FROM deals", conn)["empresa"].str.lower().str.strip())
-    conn.close()
+    query = "SELECT empresa FROM deals"
+    existing = set(_query_df(query, (), db_params)["empresa"].str.lower().str.strip())
 
     count = 0
     for _, row in df.iterrows():
