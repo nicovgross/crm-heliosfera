@@ -33,6 +33,7 @@ def connect_db(db_params):
     POSTGRES_PW =  db_params["POSTGRES_PW"]
     POSTGRES_HOST =  db_params["POSTGRES_HOST"]
     POSTGRES_PORT =  db_params["POSTGRES_PORT"]
+    sslmode = "disable" if POSTGRES_HOST in ("localhost", "127.0.0.1") else "require"
 
     return psycopg2.connect(
         dbname=POSTGRES_DB,
@@ -40,6 +41,7 @@ def connect_db(db_params):
         password=POSTGRES_PW,
         host=POSTGRES_HOST,
         port=POSTGRES_PORT,
+        sslmode=sslmode,
     )
 
 def init_db(db_params):
