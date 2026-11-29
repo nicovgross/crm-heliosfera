@@ -826,7 +826,7 @@ elif view_mode == "☰ Lista":
 # ==========================================
 else:
     st.subheader("🚫 Leads Removidos do Funil")
-    df_all = cached_deals(params_key, include_discarded=True)
+    df_all = cached_deals(db_params, include_discarded=True)
     df_desc = df_all[df_all["descartado"] == 1]
 
     if df_desc.empty:
