@@ -1,6 +1,5 @@
 import os
-import random 
-from math import floor
+import random
 import smtplib
 from email.message import EmailMessage
 import io
@@ -18,19 +17,6 @@ from database import (
     STAGES, CANAIS_CONTATO
 )
 
-def _cfg(key: str, fallback_key: str = "", default: str = "") -> str:
-    val = os.getenv(key) or (os.getenv(fallback_key) if fallback_key else None)
-    if val:
-        return val
-    try:
-        if key in st.secrets:
-            return str(st.secrets[key])
-        if fallback_key and fallback_key in st.secrets:
-            return str(st.secrets[fallback_key])
-    except Exception:
-        pass
-    return default
-
 st.set_page_config(
     page_title="CRM Heliosfera",
     page_icon="☀️",
@@ -39,11 +25,11 @@ st.set_page_config(
 )
 
 db_params = {
-    "POSTGRES_DB": _cfg("POSTGRES_DB", default="crm_leads"),
-    "POSTGRES_USER": _cfg("POSTGRES_USER", default="postgres"),
-    "POSTGRES_PW": _cfg("POSTGRES_PW", "POSTGRES_PASSWORD", default=""),
-    "POSTGRES_HOST": _cfg("POSTGRES_HOST", default="localhost"),
-    "POSTGRES_PORT": int(_cfg("POSTGRES_PORT", default="5432")),
+    "POSTGRES_DB": st.secrets["POSTGRES_DB"],
+    "POSTGRES_USER": st.secrets["POSTGRES_USER"],
+    "POSTGRES_PW": st.secrets["POSTGRES_PW"],
+    "POSTGRES_HOST": st.secrets["POSTGRES_HOST"],
+    "POSTGRES_PORT": int(st.secrets.get("POSTGRES_PORT", 5432))
 }
 
 TIPOS_ATIVIDADE = ["💬 WhatsApp", "📧 E-mail", "📞 Ligação", "🤝 Reunião", "📄 Proposta"]
@@ -285,35 +271,44 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-init_db(db_params)
-init_auth_db(db_params)
-seed_sample_data(db_params)
+@st.cache_resource
+def bootstrap_database(db_params):
+    init_db(db_params)
+    init_auth_db(db_params)
+    seed_sample_data(db_params)
+    return True
+
+@st.cache_data(ttl=20)
+def cached_deals(db_params, include_discarded: bool):
+    return get_all_deals(db_params, include_discarded=include_discarded)
+
+bootstrap_database(db_params)
 
 # --- CONTROLE DE SESSÃO / LOGIN ---
 if "authenticated" not in st.session_state:
     st.session_state["authenticated"] = False
     st.session_state["user"] = None
 
-#manda código de autenticação para o email
-def send_auth_mail(email_reg):
+def send_auth_mail(email_reg: str):
+    email_clean = email_reg.strip().lower()
     auth_code = f"{random.randint(0, 999999):06d}"
 
-    if not email_reg.endswith("@heliosfera-energias.com"):
+    if not email_clean.endswith("@heliosfera-energias.com"):
         return False, "Informe um e-mail válido @heliosfera-energias.com."
 
     msg = EmailMessage()
     msg["Subject"] = "Código de Autenticação CRM"
-    msg["From"] = "nicholasgross@heliosfera-energias.com"
-    msg["To"] = email_reg
+    msg["From"] = st.secrets["SMTP_USER"]
+    msg["To"] = email_clean
     msg.set_content(f"Authentication Code: {auth_code}")
 
-    smtp_server = "heliosfera-energias.com"
-    port = 465  # SSL port
-    sender_email = "nicholasgross@heliosfera-energias.com"
-    app_password = os.getenv("EMAIL_PW")
+    smtp_server = st.secrets["SMTP_SERVER"]
+    port = int(st.secrets.get("SMTP_PORT", 465))
+    sender_email = st.secrets["SMTP_USER"]
+    app_password = st.secrets["EMAIL_PW"]
 
     try:
-        with smtplib.SMTP_SSL(smtp_server, port) as server:
+        with smtplib.SMTP_SSL(smtp_server, port, timeout=15) as server:
             server.login(sender_email, app_password)
             server.send_message(msg)
         return True, auth_code
@@ -434,6 +429,7 @@ def modal_novo_deal(default_stage="Lead Recebido"):
                     "setor": setor, "contato_nome": contato, "telefone": telefone,
                     "email": email, "notas": notas, "atividade_status": "sem_atividade"
                 }, db_params)
+                st.cache_data.clear()
                 st.rerun()
             else:
                 st.error("Preencha o título e a empresa.")
@@ -451,6 +447,7 @@ def modal_descartar_deal(deal_row):
     if c1.button("Confirmar Saída do Funil", type="primary", use_container_width=True):
         texto_final = f"{motivo} - {obs_motivo}".strip(" -")
         discard_deal(db_params, int(deal_row["id"]), texto_final)
+        st.cache_data.clear()
         st.rerun()
     if c2.button("Cancelar", use_container_width=True):
         st.rerun()
@@ -476,6 +473,7 @@ def modal_editar_deal(deal_row):
                 if st.form_submit_button("Agendar Atividade", type="primary"):
                     if assunto_ativ.strip():
                         add_activity(db_params, deal_id, tipo_ativ, assunto_ativ.strip(), data_venc.strftime("%Y-%m-%d"), obs_ativ.strip())
+                        st.cache_data.clear()
                         st.rerun()
                     else:
                         st.warning("Informe o assunto da atividade.")
@@ -507,6 +505,7 @@ def modal_editar_deal(deal_row):
                     checked = st.checkbox("Concluir", value=is_done, key=f"chk_ativ_{ativ_id}", label_visibility="collapsed")
                     if checked != is_done:
                         toggle_activity_status(ativ_id, deal_id, checked, db_params)
+                        st.cache_data.clear()
                         st.rerun()
 
                 with c_info:
@@ -534,6 +533,7 @@ def modal_editar_deal(deal_row):
                         if st.session_state.get(edit_state_key) == ativ_id:
                             st.session_state[edit_state_key] = None
                         delete_activity(ativ_id, deal_id, db_params)
+                        st.cache_data.clear()
                         st.rerun()
 
                 if st.session_state.get(edit_state_key) == ativ_id:
@@ -561,6 +561,7 @@ def modal_editar_deal(deal_row):
                                         nova_obs.strip()
                                     )
                                     st.session_state[edit_state_key] = None
+                                    st.cache_data.clear()
                                     st.rerun()
                                 else:
                                     st.warning("O assunto não pode ficar vazio.")
@@ -602,14 +603,17 @@ def modal_editar_deal(deal_row):
                     "setor": setor, "contato_nome": contato, "email": email,
                     "telefone": telefone, "website": website, "notas": notas
                 }, db_params)
+                st.cache_data.clear()
                 st.rerun()
             if b2.form_submit_button("🚫 Tirar do Funil", use_container_width=True):
                 discard_deal(db_params, deal_id, "Descartado na edição")
                 st.session_state["active_deal_id"] = None
+                st.cache_data.clear()
                 st.rerun()
             if b3.form_submit_button("🗑️ Excluir", use_container_width=True):
                 delete_deal(deal_id, db_params)
                 st.session_state["active_deal_id"] = None
+                st.cache_data.clear()
                 st.rerun()
 
 @st.dialog("📥 Importar / Exportar Leads (JSON / Excel)")
@@ -626,6 +630,7 @@ def modal_import_export(df_atual):
             else:
                 df_in = pd.DataFrame(json.load(up))
             inseridos = import_batch_leads(df_in, db_params)
+            st.cache_data.clear()
             st.success(f"{inseridos} novos leads adicionados em 'Lead Recebido'!")
             st.rerun()
     with tab2:
@@ -636,7 +641,7 @@ def modal_import_export(df_atual):
         st.download_button("📄 Baixar JSON (.json)", df_atual.to_json(orient="records", indent=2, force_ascii=False), "pipeline_deals.json")
 
 # --- CARREGA DADOS ---
-df_ativos = get_all_deals(db_params, include_discarded=False)
+df_ativos = cached_deals(db_params, include_discarded=False)
 
 # --- BARRA SUPERIOR COM LOGO E LOGOUT ---
 top_logo, top1, top2, top3, top4, top5, top6, top7 = st.columns(
@@ -768,6 +773,7 @@ if view_mode == "📊 Funil":
                     with b1:
                         if st.button("✅ Prosseguir", key=f"pros_{deal['id']}", use_container_width=True, help="Avançar para Reunião Marcada"):
                             move_deal_stage(db_params, deal["id"], "Reunião Marcada")
+                            st.cache_data.clear()
                             st.rerun()
                     with b2:
                         if st.button("🚫 Tirar", key=f"desc_{deal['id']}", use_container_width=True, help="Remover do funil"):
@@ -782,6 +788,7 @@ if view_mode == "📊 Funil":
                         if idx > 0:
                             if st.button("◀", key=f"prev_{deal['id']}", help="Voltar etapa"):
                                 move_deal_stage(db_params, deal["id"], STAGES[idx - 1])
+                                st.cache_data.clear()
                                 st.rerun()
                     with b2:
                         if st.button("Abrir", key=f"open_{deal['id']}", use_container_width=True):
@@ -791,6 +798,7 @@ if view_mode == "📊 Funil":
                         if idx < len(STAGES) - 1:
                             if st.button("▶", key=f"next_{deal['id']}", help="Avançar etapa"):
                                 move_deal_stage(db_params, deal["id"], STAGES[idx + 1])
+                                st.cache_data.clear()
                                 st.rerun()
 
             if st.button("＋ Adicionar", key=f"add_col_{idx}", use_container_width=True):
@@ -818,7 +826,7 @@ elif view_mode == "☰ Lista":
 # ==========================================
 else:
     st.subheader("🚫 Leads Removidos do Funil")
-    df_all = get_all_deals(db_params, include_discarded=True)
+    df_all = cached_deals(params_key, include_discarded=True)
     df_desc = df_all[df_all["descartado"] == 1]
 
     if df_desc.empty:
@@ -831,6 +839,7 @@ else:
             c3.markdown(f"Motivo: `{d['motivo_descarte']}`")
             if c4.button("♻️ Reativar", key=f"rest_{d['id']}", use_container_width=True):
                 restore_deal(int(d["id"]), db_params)
+                st.cache_data.clear()
                 st.rerun()
             st.divider()
 
