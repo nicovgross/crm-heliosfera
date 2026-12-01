@@ -396,7 +396,6 @@ def fechar_modal_deal():
 @st.dialog("➕ Novo Lead / Deal")
 def modal_novo_deal(default_stage="Lead Recebido"):
     usuario_atual = st.session_state["user"]["nome"]
-    opcoes_resp = list(dict.fromkeys([usuario_atual, "Nicholas", "Mariana", "Equipe Comercial"]))
 
     with st.form("novo_deal_form"):
         c1, c2 = st.columns(2)
@@ -409,10 +408,10 @@ def modal_novo_deal(default_stage="Lead Recebido"):
 
         c5, c6 = st.columns(2)
         canal = c5.selectbox("Canal de Contato / Origem", CANAIS_CONTATO)
-        setor = c6.selectbox("Setor", ["Logística", "Varejo", "Automotivo", "Indústria", "Agronegócio", "Geral"])
+        setor = c6.text_input("Setor", placeholder="Ex: Logística, Varejo, Saúde...")
 
         c7, c8 = st.columns(2)
-        responsavel = c7.selectbox("Responsável", opcoes_resp)
+        responsavel = c7.text_input("Responsável", value=usuario_atual, placeholder="Nome do responsável")
         contato = c8.text_input("Nome do Decisor")
 
         c9, c10 = st.columns(2)
