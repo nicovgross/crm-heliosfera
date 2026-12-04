@@ -451,7 +451,7 @@ def modal_descartar_deal(deal_row):
     if c2.button("Cancelar", use_container_width=True):
         st.rerun()
 
-@st.dialog("💼 Gerenciar Deal & Atividades", width="large", on_dismiss=fechar_modal_deal)
+@st.dialog("💼 Acompanhamento do projeto", width="large", on_dismiss=fechar_modal_deal)
 def modal_editar_deal(deal_row):
     deal_id = int(deal_row["id"])
 
