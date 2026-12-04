@@ -32,7 +32,7 @@ db_params = {
     "POSTGRES_PORT": int(st.secrets.get("POSTGRES_PORT", 5432))
 }
 
-TIPOS_ATIVIDADE = ["💬 WhatsApp", "📧 E-mail", "📞 Ligação", "🤝 Reunião", "📄 Proposta"]
+TIPOS_ATIVIDADE = ["💬 WhatsApp", "📧 E-mail", "🌐 Linkedin", "📞 Ligação", "🤝 Reunião", "📄 Proposta"]
 LOGO_PATH = os.path.join("assets", "logo_heliosfera.svg")
 
 def render_heliosfera_logo(width: int = 165, centered: bool = False):
