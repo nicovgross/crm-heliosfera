@@ -1,4 +1,5 @@
 import os
+import time
 import random
 import smtplib
 from email.message import EmailMessage
@@ -14,6 +15,7 @@ from database import (
     update_deal, move_deal_stage, discard_deal, restore_deal, delete_deal,
     import_batch_leads, get_activities_for_deal, add_activity,
     update_activity, toggle_activity_status, delete_activity,
+    user_email_exists, reset_user_password,
     STAGES, CANAIS_CONTATO
 )
 
@@ -328,7 +330,11 @@ def render_login_screen():
                 unsafe_allow_html=True
             )
 
-            tab_login, tab_register = st.tabs(["🔐 Entrar", "🆕 Primeiro Acesso"])
+            tab_login, tab_register, tab_reset = st.tabs([
+                "🔐 Entrar",
+                "🆕 Primeiro Acesso",
+                "🔑 Esqueci a Senha"
+            ])
 
             with tab_login:
                 with st.form("login_form"):
@@ -381,6 +387,61 @@ def render_login_screen():
                             if ok:
                                 st.session_state.pop("auth_code_pending", None)
                                 st.session_state.pop("auth_code_email", None)
+                                st.success(msg)
+                            else:
+                                st.error(msg)
+
+            with tab_reset:
+                st.caption("Envie um código de verificação para redefinir sua senha corporativa.")
+
+                email_reset = st.text_input(
+                    "E-mail Corporativo Cadastrado *",
+                    placeholder="nome@heliosfera-energias.com",
+                    key="reset_email_input"
+                )
+
+                if st.button("📨 Enviar Código de Recuperação", use_container_width=True):
+                    email_clean = email_reset.strip().lower()
+                    if not email_clean.endswith("@heliosfera-energias.com"):
+                        st.error("Informe um e-mail válido @heliosfera-energias.com.")
+                    elif not user_email_exists(db_params, email_clean):
+                        st.error("Nenhuma conta encontrada com este e-mail.")
+                    else:
+                        ok_send, code_or_err = send_auth_mail(email_clean)
+                        if ok_send:
+                            st.session_state["reset_code_pending"] = code_or_err
+                            st.session_state["reset_code_email"] = email_clean
+                            st.session_state["reset_code_expires"] = time.time() + 600  # 10 min
+                            st.success(f"Código de recuperação enviado para {email_clean}.")
+                        else:
+                            st.error(code_or_err)
+
+                with st.form("reset_password_form"):
+                    code_reset_in = st.text_input("Código de Verificação (6 dígitos) *", placeholder="000000")
+                    new_pass = st.text_input("Nova Senha (mín. 6 caracteres) *", type="password")
+                    new_pass_confirm = st.text_input("Confirme a Nova Senha *", type="password")
+
+                    if st.form_submit_button("🔄 Redefinir Senha", type="primary", use_container_width=True):
+                        email_clean = email_reset.strip().lower()
+                        expected_code = st.session_state.get("reset_code_pending")
+                        expected_email = st.session_state.get("reset_code_email")
+                        expires_at = st.session_state.get("reset_code_expires", 0)
+
+                        if not expected_code or email_clean != expected_email:
+                            st.error("Solicite primeiro o código de recuperação para este e-mail.")
+                        elif time.time() > expires_at:
+                            st.session_state.pop("reset_code_pending", None)
+                            st.error("O código expirou. Solicite um novo código.")
+                        elif code_reset_in.strip() != expected_code:
+                            st.error("Código de verificação inválido.")
+                        elif new_pass != new_pass_confirm:
+                            st.error("As senhas digitadas não coincidem.")
+                        else:
+                            ok, msg = reset_user_password(db_params, email_clean, new_pass)
+                            if ok:
+                                st.session_state.pop("reset_code_pending", None)
+                                st.session_state.pop("reset_code_email", None)
+                                st.session_state.pop("reset_code_expires", None)
                                 st.success(msg)
                             else:
                                 st.error(msg)

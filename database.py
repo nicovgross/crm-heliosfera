@@ -144,6 +144,31 @@ def _verify_password(password: str, stored_value: str) -> bool:
     except Exception:
         return False
 
+def reset_user_password(db_params, email: str, new_password: str):
+    email_clean = email.strip().lower()
+    if len(new_password) < 6:
+        return False, "A nova senha deve ter no mínimo 6 caracteres."
+
+    # Reutilize aqui a mesma função/lógica de hash PBKDF2 usada em register_team_member
+    new_hash = _hash_password(new_password)
+
+    conn = connect_db(db_params)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE users SET password_hash = %s WHERE LOWER(email) = %s;",
+                (new_hash, email_clean)
+            )
+            if cur.rowcount == 0:
+                return False, "Usuário não encontrado."
+        conn.commit()
+        return True, "Senha redefinida com sucesso! Já pode fazer login."
+    except Exception as e:
+        conn.rollback()
+        return False, f"Erro ao redefinir senha: {e}"
+    finally:
+        conn.close()
+
 def init_auth_db(db_params):
     conn = connect_db(db_params)
     cur = conn.cursor()
@@ -213,6 +238,16 @@ def authenticate_user(db_params, email: str, password: str) -> tuple[bool, dict 
         return False, "Senha incorreta."
 
     return True, {"id": row[0], "nome": row[1], "email": row[2]}
+
+def user_email_exists(db_params, email: str) -> bool:
+    email_clean = email.strip().lower()
+    conn = connect_db(db_params)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM users WHERE LOWER(email) = %s LIMIT 1;", (email_clean,))
+            return cur.fetchone() is not None
+    finally:
+        conn.close()
 
 def sync_deal_activity_status(deal_id: int, db_params):
     conn = connect_db(db_params)
