@@ -291,18 +291,36 @@ if "authenticated" not in st.session_state:
     st.session_state["authenticated"] = False
     st.session_state["user"] = None
 
-def send_auth_mail(email_reg: str):
+def send_auth_mail(email_reg: str, purpose: str = "cadastro"):
     email_clean = email_reg.strip().lower()
     auth_code = f"{random.randint(0, 999999):06d}"
 
     if not email_clean.endswith("@heliosfera-energias.com"):
         return False, "Informe um e-mail válido @heliosfera-energias.com."
 
+    if purpose == "redefinicao":
+        action_desc = "Recebemos uma solicitação para redefinir a senha da sua conta no CRM Heliosfera."
+        assunto = "Redefinição de senha"
+    else:
+        action_desc = "Use o código abaixo para concluir o cadastro da sua conta no CRM Heliosfera."
+        assunto = "Código de Autenticação CRM"
+
     msg = EmailMessage()
-    msg["Subject"] = "Código de Autenticação CRM"
+    msg["Subject"] = assunto
     msg["From"] = st.secrets["SMTP_USER"]
     msg["To"] = email_clean
-    msg.set_content(f"Authentication Code: {auth_code}")
+
+    email_body = (
+        f"Olá,\n\n"
+        f"{action_desc}\n\n"
+        f"Seu código de verificação é: {auth_code}\n\n"
+        f"Este código é válido por 10 minutos. "
+        f"Se você não solicitou esta ação, pode ignorar este e-mail com segurança.\n\n"
+        f"Atenciosamente,\n"
+        f"Equipe heliosfera energias\n"
+    )
+
+    msg.set_content(email_body)
 
     smtp_server = st.secrets["SMTP_SERVER"]
     port = int(st.secrets.get("SMTP_PORT", 465))
@@ -360,7 +378,7 @@ def render_login_screen():
                 )
 
                 if st.button("📨 Enviar Código de Autenticação", use_container_width=True):
-                    ok_send, code_or_err = send_auth_mail(email_reg)
+                    ok_send, code_or_err = send_auth_mail(email_reg, purpose="cadastro")
                     if ok_send:
                         st.session_state["auth_code_pending"] = code_or_err
                         st.session_state["auth_code_email"] = email_reg.strip().lower()
@@ -407,7 +425,7 @@ def render_login_screen():
                     elif not user_email_exists(db_params, email_clean):
                         st.error("Nenhuma conta encontrada com este e-mail.")
                     else:
-                        ok_send, code_or_err = send_auth_mail(email_clean)
+                        ok_send, code_or_err = send_auth_mail(email_clean, purpose="redefinicao")
                         if ok_send:
                             st.session_state["reset_code_pending"] = code_or_err
                             st.session_state["reset_code_email"] = email_clean
