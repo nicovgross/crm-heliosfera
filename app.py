@@ -15,7 +15,7 @@ from database import (
     update_deal, move_deal_stage, discard_deal, restore_deal, delete_deal,
     import_batch_leads, get_activities_for_deal, add_activity,
     update_activity, toggle_activity_status, delete_activity,
-    user_email_exists, reset_user_password, list_users,
+    user_email_exists, reset_user_password, list_users, get_internal_activities,
     STAGES, CANAIS_CONTATO
 )
 
@@ -286,6 +286,9 @@ def cached_deals(db_params, include_discarded: bool):
 
 bootstrap_database(db_params)
 
+if "show_internal_drawer" not in st.session_state:
+    st.session_state["show_internal_drawer"] = False
+
 # --- CONTROLE DE SESSÃO / LOGIN ---
 if "authenticated" not in st.session_state:
     st.session_state["authenticated"] = False
@@ -468,6 +471,185 @@ if not st.session_state["authenticated"]:
     render_login_screen()
     st.stop()
 
+if "show_new_internal_form" not in st.session_state:
+    st.session_state["show_new_internal_form"] = False
+if "editing_internal_activity_id" not in st.session_state:
+    st.session_state["editing_internal_activity_id"] = None
+
+def render_internal_activity_item(ativ, hoje_str):
+    edit_key = "editing_internal_activity_id"
+    ativ_id = int(ativ["id"])
+    is_done = bool(ativ["concluida"])
+    venc = ativ["data_vencimento"]
+    resp = ativ["responsavel"] or "Sem responsável"
+
+    if is_done:
+        badge = "<span style='color:#16A34A; font-weight:700;'>✔ Concluída</span>"
+    elif venc < hoje_str:
+        badge = f"<span style='color:#DC2626; font-weight:700;'>🔴 Atrasada ({venc})</span>"
+    elif venc == hoje_str:
+        badge = f"<span style='color:#D97706; font-weight:700;'>⚠️ Vence Hoje ({venc})</span>"
+    else:
+        badge = f"<span style='color:#2563EB; font-weight:700;'>🗓️ Agendada ({venc})</span>"
+
+    c_chk, c_info, c_ed, c_dl = st.columns([0.45, 3.3, 0.55, 0.55], vertical_alignment="center")
+
+    with c_chk:
+        checked = st.checkbox("Concluir", value=is_done, key=f"chk_int_ativ_{ativ_id}",
+                              label_visibility="collapsed")
+        if checked != is_done:
+            toggle_activity_status(ativ_id, None, checked, db_params)
+            st.cache_data.clear()
+            st.rerun()
+
+    with c_info:
+        style = "text-decoration: line-through; color: #64748B;" if is_done else "color: #0F172A; font-weight: 700;"
+        obs = f"<div style='font-size:12.5px; color:#475569; margin-top:2px;'>{ativ['observacao']}</div>" if ativ["observacao"] else ""
+        st.markdown(
+            f'<div class="activity-box"><div style="display:flex; justify-content:space-between; gap:6px;">'
+            f'<span style="{style}">{ativ["tipo"]} — {ativ["assunto"]}</span>'
+            f'<span style="font-size:12px; white-space:nowrap;">{badge}</span></div>'
+            f'<div style="font-size:12px; color:#334155; font-weight:600; margin-top:3px;">👤 {resp}</div>{obs}</div>',
+            unsafe_allow_html=True,
+        )
+
+    with c_ed:
+        if st.button("✏️", key=f"ed_int_btn_{ativ_id}", help="Editar"):
+            st.session_state[edit_key] = None if st.session_state.get(edit_key) == ativ_id else ativ_id
+            st.rerun()
+
+    with c_dl:
+        if st.button("🗑️", key=f"del_int_btn_{ativ_id}", help="Excluir"):
+            if st.session_state.get(edit_key) == ativ_id:
+                st.session_state[edit_key] = None
+            delete_activity(ativ_id, None, db_params)
+            st.cache_data.clear()
+            st.rerun()
+
+    if st.session_state.get(edit_key) == ativ_id:
+        with st.container(border=True):
+            with st.form(f"form_edit_int_ativ_{ativ_id}"):
+                tipo_idx = TIPOS_ATIVIDADE.index(ativ["tipo"]) if ativ["tipo"] in TIPOS_ATIVIDADE else 0
+                novo_tipo = st.selectbox("Tipo", TIPOS_ATIVIDADE, index=tipo_idx)
+                novo_assunto = st.text_input("Título / Assunto *", value=ativ["assunto"])
+                try:
+                    dt_obj = datetime.strptime(venc, "%Y-%m-%d").date()
+                except ValueError:
+                    dt_obj = date.today()
+                nova_data = st.date_input("Vencimento", value=dt_obj)
+                novo_resp = st.text_input("Responsável", value="" if resp == "Sem responsável" else resp)
+                nova_obs = st.text_input("Observação", value=ativ["observacao"] or "")
+
+                s1, s2 = st.columns(2)
+                if s1.form_submit_button("💾 Salvar", type="primary", use_container_width=True):
+                    if novo_assunto.strip():
+                        update_activity(db_params, ativ_id, None, novo_tipo, novo_assunto.strip(),
+                                        nova_data.strftime("%Y-%m-%d"), nova_obs.strip(), novo_resp.strip())
+                        st.session_state[edit_key] = None
+                        st.cache_data.clear()
+                        st.rerun()
+                    else:
+                        st.warning("Informe o título/assunto.")
+                if s2.form_submit_button("Cancelar", use_container_width=True):
+                    st.session_state[edit_key] = None
+                    st.rerun()
+
+def render_internal_activities_drawer():
+    if not st.session_state.get("show_internal_drawer"):
+        return
+
+    st.markdown(
+        """
+        <style>
+        .st-key-internal_drawer_box {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            width: 440px !important;
+            max-width: 92vw !important;
+            height: 100vh !important;
+            background-color: #FFFFFF !important;
+            border-right: 2px solid #CBD5E1 !important;
+            box-shadow: 10px 0 30px rgba(15, 23, 42, 0.25) !important;
+            z-index: 999990 !important;
+            padding: 18px 18px 80px 18px !important;
+            overflow-y: auto !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.container(key="internal_drawer_box"):
+        hdr_l, hdr_r = st.columns([3.5, 0.7], vertical_alignment="center")
+        hdr_l.markdown("### 📋 Atividades Internas")
+        if hdr_r.button("✕", key="close_internal_drawer", help="Fechar aba", use_container_width=True):
+            st.session_state["show_internal_drawer"] = False
+            st.session_state["show_new_internal_form"] = False
+            st.session_state["editing_internal_activity_id"] = None
+            st.rerun()
+
+        st.caption("Tarefas da equipe sem vínculo com nenhum lead.")
+
+        if st.button("➕ Nova Atividade", type="primary", use_container_width=True, key="btn_open_new_internal"):
+            st.session_state["show_new_internal_form"] = not st.session_state["show_new_internal_form"]
+            st.rerun()
+
+        # ... restante do formulário e loop de df_int igual ao anterior ...
+
+        if st.session_state.get("show_new_internal_form"):
+            usuarios_db = list_users(db_params)
+            usuario_atual = st.session_state["user"]["nome"]
+            opcoes_resp = list(dict.fromkeys(([usuario_atual] if usuario_atual else []) + usuarios_db))
+
+            with st.container(border=True):
+                with st.form("form_nova_ativ_interna", clear_on_submit=True):
+                    tipo_ativ = st.selectbox("Tipo", TIPOS_ATIVIDADE, key="new_int_tipo")
+                    resp_ativ = (
+                        st.selectbox("Responsável", opcoes_resp, key="new_int_resp")
+                        if opcoes_resp
+                        else st.text_input("Responsável", value=usuario_atual, key="new_int_resp_txt")
+                    )
+                    assunto_ativ = st.text_input(
+                        "Título / Assunto *",
+                        placeholder="Ex: Organizar planilha de tarifas",
+                        key="new_int_assunto",
+                    )
+                    data_venc = st.date_input("Data de Vencimento", value=date.today(), key="new_int_venc")
+                    obs_ativ = st.text_input("Observação (opcional)", key="new_int_obs")
+
+                    b1, b2 = st.columns([1.5, 1])
+                    if b1.form_submit_button("Salvar Atividade", type="primary", use_container_width=True):
+                        if assunto_ativ.strip():
+                            add_activity(
+                                db_params=db_params,
+                                deal_id=None,
+                                tipo=tipo_ativ,
+                                assunto=assunto_ativ.strip(),
+                                data_vencimento=data_venc.strftime("%Y-%m-%d"),
+                                observacao=obs_ativ.strip(),
+                                responsavel=resp_ativ,
+                                funil="interna",
+                            )
+                            st.session_state["show_new_internal_form"] = False
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.warning("Informe o título/assunto da atividade.")
+
+                    if b2.form_submit_button("Cancelar", use_container_width=True):
+                        st.session_state["show_new_internal_form"] = False
+                        st.rerun()
+
+        df_int = get_internal_activities(db_params)
+        if df_int.empty:
+            st.info("Nenhuma atividade interna cadastrada.")
+            return
+
+        hoje_str = date.today().strftime("%Y-%m-%d")
+        for _, ativ in df_int.iterrows():
+            render_internal_activity_item(ativ, hoje_str)
+
 def fechar_modal_deal():
     st.session_state["active_deal_id"] = None
 
@@ -564,7 +746,8 @@ def modal_editar_deal(deal_row):
                             assunto_ativ.strip(),
                             data_venc.strftime("%Y-%m-%d"),
                             obs_ativ.strip(),
-                            responsavel_ativ)
+                            responsavel_ativ,
+                            funil="comercial")
                         st.cache_data.clear()
                         st.rerun()
                     else:
@@ -733,6 +916,176 @@ def modal_editar_deal(deal_row):
                 st.cache_data.clear()
                 st.rerun()
 
+@st.dialog("➕ Nova Atividade Interna")
+
+@st.dialog("📋 Atividades Internas", width="large")
+def dialog_atividades_internas():
+    top_l, top_r = st.columns([2.2, 1], vertical_alignment="center")
+    with top_l:
+        st.caption("Tarefas da equipe sem vínculo com um lead específico.")
+    with top_r:
+        if st.button("➕ Nova Atividade", type="primary", use_container_width=True, key="btn_new_internal_act"):
+            st.session_state["open_new_internal_form"] = True
+            st.rerun()
+
+    if st.session_state.get("open_new_internal_form"):
+        usuarios_db = list_users(db_params)
+        usuario_atual = st.session_state["user"]["nome"]
+        opcoes_resp = list(dict.fromkeys(([usuario_atual] if usuario_atual else []) + usuarios_db))
+
+        with st.container(border=True):
+            with st.form("form_nova_ativ_interna", clear_on_submit=True):
+                c1, c2 = st.columns(2)
+                tipo_ativ = c1.selectbox("Tipo", TIPOS_ATIVIDADE)
+                resp_ativ = (
+                    c2.selectbox("Responsável", opcoes_resp)
+                    if opcoes_resp
+                    else c2.text_input("Responsável", value=usuario_atual)
+                )
+
+                assunto_ativ = st.text_input("Título / Assunto *", placeholder="Ex: Atualizar documentação técnica no Drive")
+                data_venc = st.date_input("Data de Vencimento", value=date.today())
+                obs_ativ = st.text_input("Observação (opcional)")
+
+                b_save, b_cancel = st.columns([1.5, 1])
+                if b_save.form_submit_button("Salvar Atividade", type="primary", use_container_width=True):
+                    if assunto_ativ.strip():
+                        add_activity(
+                            db_params=db_params,
+                            deal_id=None,
+                            tipo=tipo_ativ,
+                            assunto=assunto_ativ.strip(),
+                            data_vencimento=data_venc.strftime("%Y-%m-%d"),
+                            observacao=obs_ativ.strip(),
+                            responsavel=resp_ativ,
+                            funil="interna",
+                        )
+                        st.session_state["open_new_internal_form"] = False
+                        st.cache_data.clear()
+                        st.rerun()
+                    else:
+                        st.warning("Informe o título/assunto da atividade.")
+
+                if b_cancel.form_submit_button("Cancelar", use_container_width=True):
+                    st.session_state["open_new_internal_form"] = False
+                    st.rerun()
+
+    df_int = get_internal_activities(db_params)
+    if df_int.empty:
+        st.info("Nenhuma atividade interna cadastrada.")
+        return
+
+    hoje_str = date.today().strftime("%Y-%m-%d")
+    edit_int_key = "editing_internal_activity_id"
+
+    for _, ativ in df_int.iterrows():
+        ativ_id = int(ativ["id"])
+        is_done = bool(ativ["concluida"])
+        venc = ativ["data_vencimento"]
+        resp_ativ = ativ["responsavel"] if "responsavel" in ativ and ativ["responsavel"] else "Sem responsável"
+
+        if is_done:
+            prazo_badge = "<span style='color:#16A34A; font-weight:700;'>✔ Concluída</span>"
+        elif venc < hoje_str:
+            prazo_badge = f"<span style='color:#DC2626; font-weight:700;'>🔴 Atrasada ({venc})</span>"
+        elif venc == hoje_str:
+            prazo_badge = f"<span style='color:#D97706; font-weight:700;'>⚠️ Vence Hoje ({venc})</span>"
+        else:
+            prazo_badge = f"<span style='color:#2563EB; font-weight:700;'>🗓️ Agendada ({venc})</span>"
+
+        ic_chk, ic_info, ic_ed, ic_dl = st.columns([0.45, 3.6, 0.55, 0.55], vertical_alignment="center")
+
+        with ic_chk:
+            checked = st.checkbox(
+                "Concluir",
+                value=is_done,
+                key=f"chk_int_ativ_{ativ_id}",
+                label_visibility="collapsed",
+            )
+            if checked != is_done:
+                toggle_activity_status(ativ_id, None, checked, db_params)
+                st.cache_data.clear()
+                st.rerun()
+
+        with ic_info:
+            titulo_style = (
+                "text-decoration: line-through; color: #64748B;"
+                if is_done
+                else "color: #0F172A; font-weight: 700;"
+            )
+            resp_html = (
+                f"<div style='font-size:12px; color:#334155; font-weight:600; margin-top:3px;'>"
+                f"👤 {resp_ativ}</div>"
+            )
+            obs_html = (
+                f"<div style='font-size:12.5px; color:#475569; margin-top:2px;'>{ativ['observacao']}</div>"
+                if ativ["observacao"]
+                else ""
+            )
+            st.markdown(
+                f'<div class="activity-box">'
+                f'<div style="display:flex; justify-content:space-between; gap:6px;">'
+                f'<span style="{titulo_style}">{ativ["tipo"]} — {ativ["assunto"]}</span>'
+                f'<span style="font-size:12px; white-space:nowrap;">{prazo_badge}</span>'
+                f'</div>{resp_html}{obs_html}</div>',
+                unsafe_allow_html=True,
+            )
+
+        with ic_ed:
+            if st.button("✏️", key=f"ed_int_btn_{ativ_id}", help="Editar atividade"):
+                st.session_state[edit_int_key] = (
+                    None if st.session_state.get(edit_int_key) == ativ_id else ativ_id
+                )
+                st.rerun()
+
+        with ic_dl:
+            if st.button("🗑️", key=f"del_int_btn_{ativ_id}", help="Excluir atividade"):
+                if st.session_state.get(edit_int_key) == ativ_id:
+                    st.session_state[edit_int_key] = None
+                delete_activity(ativ_id, None, db_params)
+                st.cache_data.clear()
+                st.rerun()
+
+        if st.session_state.get(edit_int_key) == ativ_id:
+            with st.container(border=True):
+                with st.form(f"form_edit_int_ativ_{ativ_id}"):
+                    tipo_idx = TIPOS_ATIVIDADE.index(ativ["tipo"]) if ativ["tipo"] in TIPOS_ATIVIDADE else 0
+                    novo_tipo = st.selectbox("Tipo", TIPOS_ATIVIDADE, index=tipo_idx, key=f"int_tipo_{ativ_id}")
+                    novo_assunto = st.text_input("Título / Assunto *", value=ativ["assunto"], key=f"int_ass_{ativ_id}")
+                    try:
+                        data_atual_obj = datetime.strptime(venc, "%Y-%m-%d").date()
+                    except ValueError:
+                        data_atual_obj = date.today()
+                    nova_data = st.date_input("Vencimento", value=data_atual_obj, key=f"int_dt_{ativ_id}")
+                    novo_resp = st.text_input(
+                        "Responsável",
+                        value="" if resp_ativ == "Sem responsável" else resp_ativ,
+                        key=f"int_resp_{ativ_id}",
+                    )
+                    nova_obs = st.text_input("Observação", value=ativ["observacao"] or "", key=f"int_obs_{ativ_id}")
+
+                    sb1, sb2 = st.columns(2)
+                    if sb1.form_submit_button("💾 Salvar", type="primary", use_container_width=True):
+                        if novo_assunto.strip():
+                            update_activity(
+                                db_params,
+                                ativ_id,
+                                None,
+                                novo_tipo,
+                                novo_assunto.strip(),
+                                nova_data.strftime("%Y-%m-%d"),
+                                nova_obs.strip(),
+                                novo_resp.strip(),
+                            )
+                            st.session_state[edit_int_key] = None
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.warning("Informe o título/assunto.")
+                    if sb2.form_submit_button("Cancelar", use_container_width=True):
+                        st.session_state[edit_int_key] = None
+                        st.rerun()
+
 @st.dialog("📥 Importar / Exportar Leads (JSON / Excel)")
 def modal_import_export(df_atual):
     tab1, tab2 = st.tabs(["Importar Arquivo", "Exportar Base"])
@@ -761,10 +1114,20 @@ def modal_import_export(df_atual):
 df_ativos = cached_deals(db_params, include_discarded=False)
 
 # --- BARRA SUPERIOR COM LOGO E LOGOUT ---
-top_logo, top1, top2, top3, top4, top5, top6, top7 = st.columns(
-    [1.3, 1.5, 0.85, 1.6, 1.25, 1.1, 1.1, 0.95],
+top_menu, top_logo, top1, top2, top3, top4, top5, top6, top7 = st.columns(
+    [0.45, 1.25, 1.45, 0.85, 1.55, 1.25, 1.1, 1.1, 0.95],
     vertical_alignment="center"
 )
+
+with top_menu:
+    if st.button("☰", key="btn_internal_menu", help="Atividades Internas da Equipe", use_container_width=True):
+        st.session_state["show_internal_drawer"] = not st.session_state["show_internal_drawer"]
+        if not st.session_state["show_internal_drawer"]:
+            st.session_state["show_new_internal_form"] = False
+            st.session_state["editing_internal_activity_id"] = None
+        st.rerun()
+
+render_internal_activities_drawer()
 
 with top_logo:
     render_heliosfera_logo(width=165, centered=False)

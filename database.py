@@ -103,7 +103,7 @@ def init_db(db_params):
     cur.execute("""
         CREATE TABLE IF NOT EXISTS activities (
             id SERIAL PRIMARY KEY,
-            deal_id INTEGER NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
+            deal_id INTEGER REFERENCES deals(id) ON DELETE CASCADE,
             tipo TEXT NOT NULL,
             assunto TEXT NOT NULL,
             data_vencimento TEXT NOT NULL,
@@ -290,24 +290,37 @@ def get_activities_for_deal(deal_id: int, db_params) -> pd.DataFrame:
     df = _query_df(query, (deal_id,), db_params)
     return df
 
-def add_activity(db_params, deal_id, tipo, assunto, data_vencimento, observacao="", responsavel=""):
+def add_activity(db_params, deal_id, tipo, assunto, data_vencimento, observacao="", responsavel="", funil="comercial"):
     conn = connect_db(db_params)
     cur = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     cur.execute(
         """
         INSERT INTO activities (
-            deal_id, tipo, assunto, data_vencimento,
+            deal_id, funil, tipo, assunto, data_vencimento,
             concluida, observacao, responsavel, data_criacao
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s);
         """,
-        (deal_id, tipo, assunto, data_vencimento, 0, observacao, responsavel, now)
+        (deal_id, funil, tipo, assunto, data_vencimento, 0, observacao, responsavel, now)
     )
     conn.commit()
     cur.close()
     conn.close()
     sync_deal_activity_status(deal_id, db_params)
+
+def get_internal_activities(db_params):
+    conn = connect_db(db_params)
+    try:
+        query = """
+            SELECT *
+            FROM activities
+            WHERE funil = 'interna' AND deal_id IS NULL
+            ORDER BY concluida ASC, data_vencimento ASC, id DESC;
+        """
+        return pd.read_sql_query(query, conn)
+    finally:
+        conn.close()
 
 def update_activity(db_params, activity_id: int, deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = "", responsavel: str = ""):
     conn = connect_db(db_params)
