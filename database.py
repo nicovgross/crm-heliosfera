@@ -109,6 +109,7 @@ def init_db(db_params):
             data_vencimento TEXT NOT NULL,
             concluida INTEGER DEFAULT 0,
             observacao TEXT DEFAULT '',
+            responsavel TEXT NOT NULL,
             data_criacao TEXT
         )
     """)
@@ -239,6 +240,15 @@ def authenticate_user(db_params, email: str, password: str) -> tuple[bool, dict 
 
     return True, {"id": row[0], "nome": row[1], "email": row[2]}
 
+def list_users(db_params):
+    conn = connect_db(db_params)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT DISTINCT nome FROM users WHERE nome IS NOT NULL ORDER BY nome;")
+            return [row[0] for row in cur.fetchall()]
+    finally:
+        conn.close()
+
 def user_email_exists(db_params, email: str) -> bool:
     email_clean = email.strip().lower()
     conn = connect_db(db_params)
@@ -280,32 +290,35 @@ def get_activities_for_deal(deal_id: int, db_params) -> pd.DataFrame:
     df = _query_df(query, (deal_id,), db_params)
     return df
 
-def add_activity(db_params, deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = ""):
+def add_activity(db_params, deal_id, tipo, assunto, data_vencimento, observacao="", responsavel=""):
     conn = connect_db(db_params)
     cur = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     cur.execute(
         """
-        INSERT INTO activities (deal_id, tipo, assunto, data_vencimento, concluida, observacao, data_criacao)
-        VALUES (%s, %s, %s, %s, 0, %s, %s)
+        INSERT INTO activities (
+            deal_id, tipo, assunto, data_vencimento,
+            concluida, observacao, responsavel, data_criacao
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
         """,
-        (deal_id, tipo, assunto, data_vencimento, observacao, now)
+        (deal_id, tipo, assunto, data_vencimento, 0, observacao, responsavel, now)
     )
     conn.commit()
     cur.close()
     conn.close()
     sync_deal_activity_status(deal_id, db_params)
 
-def update_activity(db_params, activity_id: int, deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = ""):
+def update_activity(db_params, activity_id: int, deal_id: int, tipo: str, assunto: str, data_vencimento: str, observacao: str = "", responsavel: str = ""):
     conn = connect_db(db_params)
     cur = conn.cursor()
     cur.execute(
         """
         UPDATE activities
-        SET tipo = %s, assunto = %s, data_vencimento = %s, observacao = %s
+        SET tipo = %s, assunto = %s, data_vencimento = %s, observacao = %s, responsavel = %s
         WHERE id = %s
         """,
-        (tipo, assunto, data_vencimento, observacao, activity_id)
+        (tipo, assunto, data_vencimento, observacao, responsavel, activity_id)
     )
     conn.commit()
     cur.close()

@@ -15,7 +15,7 @@ from database import (
     update_deal, move_deal_stage, discard_deal, restore_deal, delete_deal,
     import_batch_leads, get_activities_for_deal, add_activity,
     update_activity, toggle_activity_status, delete_activity,
-    user_email_exists, reset_user_password,
+    user_email_exists, reset_user_password, list_users,
     STAGES, CANAIS_CONTATO
 )
 
@@ -539,6 +539,10 @@ def modal_editar_deal(deal_row):
 
     tab_atividades, tab_detalhes = st.tabs(["📅 Atividades & Follow-ups", "✏️ Dados & Qualificação"])
 
+    usuarios_db = list_users(db_params)
+    usuario_atual = st.session_state["user"]["nome"]
+    opcoes_resp_ativ = list(dict.fromkeys(([usuario_atual] if usuario_atual else []) + usuarios_db))
+
     with tab_atividades:
         with st.expander("➕ Agendar Nova Atividade", expanded=False):
             with st.form("form_nova_atividade", clear_on_submit=True):
@@ -546,11 +550,21 @@ def modal_editar_deal(deal_row):
                 tipo_ativ = a1.selectbox("Tipo", TIPOS_ATIVIDADE)
                 assunto_ativ = a2.text_input("Assunto / Tarefa *", placeholder="Ex: Levantar fatura de energia e perfil de carga")
                 data_venc = a3.date_input("Vencimento", value=date.today())
-                obs_ativ = st.text_input("Observação (opcional)")
+
+                r1, r2 = st.columns([1.4, 2.6])
+                responsavel_ativ = r1.selectbox("Responsável", opcoes_resp_ativ) if opcoes_resp_ativ else r1.text_input("Responsável", value=usuario_atual)
+                obs_ativ = r2.text_input("Observação (opcional)")
 
                 if st.form_submit_button("Agendar Atividade", type="primary"):
                     if assunto_ativ.strip():
-                        add_activity(db_params, deal_id, tipo_ativ, assunto_ativ.strip(), data_venc.strftime("%Y-%m-%d"), obs_ativ.strip())
+                        add_activity(
+                            db_params,
+                            deal_id,
+                            tipo_ativ,
+                            assunto_ativ.strip(),
+                            data_venc.strftime("%Y-%m-%d"),
+                            obs_ativ.strip(),
+                            responsavel_ativ)
                         st.cache_data.clear()
                         st.rerun()
                     else:
@@ -567,6 +581,7 @@ def modal_editar_deal(deal_row):
                 ativ_id = int(ativ["id"])
                 is_done = bool(ativ["concluida"])
                 venc = ativ["data_vencimento"]
+                resp_ativ = ativ["responsavel"] if "responsavel" in ativ and ativ["responsavel"] else "Sem responsável"
 
                 if is_done:
                     prazo_badge = "<span style='color:#16A34A; font-weight:700;'>✔ Concluída</span>"
@@ -588,6 +603,10 @@ def modal_editar_deal(deal_row):
 
                 with c_info:
                     titulo_style = "text-decoration: line-through; color: #64748B;" if is_done else "color: #0F172A; font-weight: 700;"
+                    resp_html = (
+                        f"<div style='font-size:12.5px; color:#334155; font-weight:600; margin-top:4px;'>"
+                        f"👤 Responsável: {resp_ativ}</div>"
+                    )
                     obs_html = (
                         f"<div style='font-size:13px; color:#475569; margin-top:3px;'>{ativ['observacao']}</div>"
                         if ativ["observacao"] else ""
@@ -597,7 +616,7 @@ def modal_editar_deal(deal_row):
                         f'<div style="display:flex; justify-content:space-between; align-items:center;">'
                         f'<span style="{titulo_style}">{ativ["tipo"]} — {ativ["assunto"]}</span>'
                         f'<span style="font-size:13px;">{prazo_badge}</span>'
-                        f'</div>{obs_html}</div>',
+                        f'</div>{resp_html}{obs_html}</div>',
                         unsafe_allow_html=True
                     )
 
@@ -628,21 +647,41 @@ def modal_editar_deal(deal_row):
                             except ValueError:
                                 data_atual_obj = date.today()
                             nova_data = ea3.date_input("Vencimento", value=data_atual_obj)
-                            nova_obs = st.text_input("Observação", value=ativ["observacao"] or "")
+
+                            opcoes_edit_resp = list(dict.fromkeys(([resp_ativ] if resp_ativ else []) + opcoes_resp_ativ))
+
+                            re1, re2 = st.columns([1.4, 2.6])
+                            novo_resp = re1.text_input(
+                                "Responsável",
+                                value="" if resp_ativ == "Sem responsável" else resp_ativ,
+                                placeholder="Nome do responsável",
+                                key=f"edit_resp_ativ_{ativ_id}"
+                            )
+                            nova_obs = re2.text_input(
+                                "Observação",
+                                value=ativ["observacao"] or "",
+                                key=f"edit_obs_ativ_{ativ_id}"
+                            )
 
                             eb1, eb2 = st.columns([1.5, 1])
                             if eb1.form_submit_button("💾 Salvar Alterações", type="primary", use_container_width=True):
                                 if novo_assunto.strip():
                                     update_activity(
-                                        db_params, ativ_id, deal_id, novo_tipo,
-                                        novo_assunto.strip(), nova_data.strftime("%Y-%m-%d"),
-                                        nova_obs.strip()
+                                        db_params,
+                                        ativ_id,
+                                        deal_id,
+                                        novo_tipo,
+                                        novo_assunto.strip(),
+                                        nova_data.strftime("%Y-%m-%d"),
+                                        nova_obs.strip(),
+                                        novo_resp.strip()
                                     )
                                     st.session_state[edit_state_key] = None
                                     st.cache_data.clear()
                                     st.rerun()
                                 else:
                                     st.warning("O assunto não pode ficar vazio.")
+
                             if eb2.form_submit_button("Cancelar", use_container_width=True):
                                 st.session_state[edit_state_key] = None
                                 st.rerun()
